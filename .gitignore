@@ -1,0 +1,5 @@
+.build/
+.kite-git/
+.swiftpm/
+dist/
+.DS_Store
