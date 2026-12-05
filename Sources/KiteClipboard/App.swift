@@ -29,7 +29,6 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var mainWindow: HistoryWindowController?
     private var eventMonitor: Any?
     private var subscriptions = Set<AnyCancellable>()
-    private var previousApp: NSRunningApplication?
     private var targetScreen: NSScreen?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -37,14 +36,14 @@ final class AppController: NSObject, NSApplicationDelegate {
         configureDockIcon()
         configureMenu()
         configureMainMenu()
-        session.dismiss = { [weak self] in self?.hidePicker(restoreFocus: true) }
+        session.dismiss = { [weak self] in self?.hidePicker() }
         shortcut.install { [weak self] in self?.togglePicker() }
         eventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, event.keyCode == UInt16(kVK_Escape),
                   let panel = self.panel, panel.isKeyWindow, panel.attachedSheet == nil,
                   NSApp.modalWindow == nil else { return event }
             if let input = panel.firstResponder as? NSTextInputClient, input.hasMarkedText() { return event }
-            self.hidePicker(restoreFocus: true)
+            self.hidePicker()
             return nil
         }
         store.$composition.map { $0.items.isEmpty }.removeDuplicates().sink { [weak self] _ in
@@ -73,7 +72,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidResignActive(_ notification: Notification) {
-        hidePicker(restoreFocus: false)
+        hidePicker()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -146,21 +145,18 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     private func togglePicker() {
-        if panel?.isVisible == true { hidePicker(restoreFocus: true) }
+        if panel?.isVisible == true { hidePicker() }
         else { showPicker() }
     }
 
     @objc private func showPicker() {
-        let front = NSWorkspace.shared.frontmostApplication
-        // Read before activation changes the frontmost application to KiteClipboard.
-        store.capturePendingCopy(from: front)
-        if front?.processIdentifier != ProcessInfo.processInfo.processIdentifier { previousApp = front }
+        store.capturePendingCopy(from: NSWorkspace.shared.frontmostApplication)
         targetScreen = screenAtPointer()
         let picker = panel ?? makePanel()
         if !picker.isVisible { session.query = "" }
         layout(picker)
-        NSApp.activate(ignoringOtherApps: true)
-        picker.makeKeyAndOrderFront(nil)
+        picker.orderFrontRegardless()
+        picker.makeKey()
         session.searchFocus = UUID()
     }
 
@@ -169,9 +165,10 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     private func makePanel() -> NSPanel {
-        let panel = PickerPanel(contentRect: .zero, styleMask: [.borderless, .fullSizeContentView],
+        let panel = PickerPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView],
                                 backing: .buffered, defer: true)
         panel.isFloatingPanel = true
+        panel.hidesOnDeactivate = false
         panel.level = .floating
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -183,8 +180,18 @@ final class AppController: NSObject, NSApplicationDelegate {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom))
         hosting.sizingOptions = []
         panel.contentView = hosting
+        NotificationCenter.default.addObserver(self, selector: #selector(pickerDidResignKey),
+                                               name: NSWindow.didResignKeyNotification, object: panel)
         self.panel = panel
         return panel
+    }
+
+    @objc private func pickerDidResignKey() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let panel = self.panel, panel.isVisible, !panel.isKeyWindow,
+                  panel.attachedSheet == nil, NSApp.modalWindow == nil else { return }
+            self.hidePicker()
+        }
     }
 
     private func layout(_ panel: NSPanel) {
@@ -199,11 +206,9 @@ final class AppController: NSObject, NSApplicationDelegate {
                               width: width + 6, height: height), display: true)
     }
 
-    private func hidePicker(restoreFocus: Bool) {
+    private func hidePicker() {
         guard let panel, panel.isVisible else { return }
         panel.orderOut(nil)
-        if restoreFocus, let previousApp, !previousApp.isTerminated { previousApp.activate() }
-        previousApp = nil
     }
 
     @objc private func showHistory() {
@@ -216,7 +221,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     private func showMainWindow(_ navigate: (HistoryWindowController) -> Void = { _ in }) {
-        hidePicker(restoreFocus: false)
+        hidePicker()
         if mainWindow == nil {
             mainWindow = HistoryWindowController(
                 store: store,
