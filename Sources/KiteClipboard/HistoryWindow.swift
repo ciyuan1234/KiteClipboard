@@ -4,10 +4,15 @@ import SwiftUI
 
 @MainActor
 final class HistoryWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate, NSSearchFieldDelegate {
+    private enum Page { case history, settings }
+
     private let model: HistoryPresentation
+    private let shortcut: Shortcut
+    private let settingsNavigation = SettingsNavigation()
     private let split = NSSplitViewController()
+    private lazy var settingsSplit = makeSettingsSplit()
+    private var page = Page.history
     private let openQuickPicker: () -> Void
-    private let openSettings: () -> Void
     private var subscriptions = Set<AnyCancellable>()
     private var keyMonitor: Any?
     private var sidebarCollapsedForWidth = false
@@ -22,11 +27,13 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate, NSToo
     private let copyID = NSToolbarItem.Identifier("HistoryCopy")
     private let quickID = NSToolbarItem.Identifier("HistoryQuickPicker")
     private let settingsID = NSToolbarItem.Identifier("HistorySettings")
+    private let returnID = NSToolbarItem.Identifier("SettingsReturnToHistory")
+    private let settingsTitleID = NSToolbarItem.Identifier("SettingsTitle")
 
-    init(store: ClipboardStore, openQuickPicker: @escaping () -> Void, openSettings: @escaping () -> Void) {
+    init(store: ClipboardStore, shortcut: Shortcut, openQuickPicker: @escaping () -> Void) {
         model = HistoryPresentation(store: store)
+        self.shortcut = shortcut
         self.openQuickPicker = openQuickPicker
-        self.openSettings = openSettings
 
         let window = NSWindow(contentViewController: split)
         super.init(window: window)
@@ -34,7 +41,12 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate, NSToo
         configureWindow(window)
 
         model.$category.sink { [weak self] category in
-            self?.categoryTitle?.stringValue = category.rawValue
+            guard let self, self.page == .history else { return }
+            self.categoryTitle?.stringValue = category.rawValue
+        }.store(in: &subscriptions)
+        settingsNavigation.$section.sink { [weak self] section in
+            guard let self, self.page == .settings else { return }
+            self.categoryTitle?.stringValue = section.rawValue
         }.store(in: &subscriptions)
         model.$selection.receive(on: DispatchQueue.main).sink { [weak self] _ in
             self?.updateDetailActions()
@@ -62,16 +74,11 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate, NSToo
 
         let categories = NSHostingController(rootView: HistorySidebar(model: model))
         categories.sizingOptions = []
-        let sidebar = NSSplitViewItem(sidebarWithViewController: categories)
-        sidebar.minimumThickness = 160
-        sidebar.maximumThickness = 180
-        sidebar.preferredThicknessFraction = 0.18
-        sidebar.holdingPriority = .init(rawValue: 260)
-        sidebar.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
-        sidebar.canCollapseFromWindowResize = true
-        split.addSplitViewItem(sidebar)
+        addSidebar(categories, to: split)
 
-        let history = NSHostingController(rootView: HistoryList(model: model, store: store, openSettings: openSettings))
+        let history = NSHostingController(rootView: HistoryList(model: model, store: store) { [weak self] in
+            self?.showPreferences(section: .privacy)
+        })
         history.sizingOptions = []
         let list = NSSplitViewItem(contentListWithViewController: history)
         list.minimumThickness = 280
@@ -87,6 +94,35 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate, NSToo
         split.addSplitViewItem(detail)
     }
 
+    private func makeSettingsSplit() -> NSSplitViewController {
+        let split = NSSplitViewController()
+        split.splitView.isVertical = true
+        split.splitView.dividerStyle = .thin
+        let categories = NSHostingController(rootView: SettingsSidebar(navigation: settingsNavigation))
+        categories.sizingOptions = []
+        addSidebar(categories, to: split)
+
+        let settings = NSHostingController(rootView: SettingsView(
+            store: model.store, shortcut: shortcut, navigation: settingsNavigation
+        ))
+        settings.sizingOptions = []
+        let detail = NSSplitViewItem(viewController: settings)
+        detail.minimumThickness = 390
+        split.addSplitViewItem(detail)
+        return split
+    }
+
+    private func addSidebar(_ controller: NSViewController, to split: NSSplitViewController) {
+        let sidebar = NSSplitViewItem(sidebarWithViewController: controller)
+        sidebar.minimumThickness = 160
+        sidebar.maximumThickness = 180
+        sidebar.preferredThicknessFraction = 0.18
+        sidebar.holdingPriority = .init(rawValue: 260)
+        sidebar.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
+        sidebar.canCollapseFromWindowResize = true
+        split.addSplitViewItem(sidebar)
+    }
+
     private func configureWindow(_ window: NSWindow) {
         window.title = "KiteClipboard"
         window.delegate = self
@@ -97,18 +133,49 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate, NSToo
         window.contentMinSize = NSSize(width: 580, height: 370)
         window.setContentSize(NSSize(width: 960, height: 570))
 
-        let toolbar = NSToolbar(identifier: "KiteClipboard.History")
-        toolbar.delegate = self
-        toolbar.displayMode = .iconOnly
-        window.toolbar = toolbar
+        installToolbar(on: window)
 
         window.center()
         window.setFrameAutosaveName("KiteClipboard.History")
     }
 
+    private func installToolbar(on window: NSWindow) {
+        let toolbar = NSToolbar(identifier: page == .history ? "KiteClipboard.History" : "KiteClipboard.Preferences")
+        toolbar.delegate = self
+        toolbar.displayMode = .iconOnly
+        window.toolbar = toolbar
+    }
+
+    @objc func showHistoryPage() { navigate(to: .history) }
+
+    func showPreferences(section: SettingsNavigation.Section? = nil) {
+        if let section { settingsNavigation.section = section }
+        navigate(to: .settings)
+    }
+
+    private func navigate(to destination: Page) {
+        guard let window, page != destination else { return }
+        page = destination
+        let frame = window.frame
+        window.makeFirstResponder(nil)
+        window.toolbar = nil
+        searchItem = nil
+        categoryTitle = nil
+        window.contentViewController = destination == .history ? split : settingsSplit
+        installToolbar(on: window)
+        if window.frame != frame { window.setFrame(frame, display: true) }
+        if destination == .history {
+            fitSidebar(to: frame.width)
+            updateDetailActions()
+        }
+    }
+
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.toggleSidebar, .sidebarTrackingSeparator, categoryID, .flexibleSpace, searchID,
-         listDividerID, copyID, .flexibleSpace, quickID, settingsID]
+        if page == .settings {
+            return [.toggleSidebar, .sidebarTrackingSeparator, returnID, settingsTitleID, .flexibleSpace, quickID]
+        }
+        return [.toggleSidebar, .sidebarTrackingSeparator, categoryID, .flexibleSpace,
+                model.query.isEmpty ? searchID : searchFieldID, listDividerID, copyID, .flexibleSpace, quickID, settingsID]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -118,11 +185,11 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate, NSToo
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         switch id {
-        case categoryID:
+        case categoryID, settingsTitleID:
             let item = NSToolbarItem(itemIdentifier: id)
-            let label = NSTextField(labelWithString: model.category.rawValue)
+            let label = NSTextField(labelWithString: id == categoryID ? model.category.rawValue : settingsNavigation.section.rawValue)
             label.font = .systemFont(ofSize: 14, weight: .semibold)
-            item.label = "当前分类"
+            item.label = id == categoryID ? "当前分类" : "设置页面"
             item.view = label
             categoryTitle = label
             return item
@@ -132,6 +199,7 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate, NSToo
             let item = NSSearchToolbarItem(itemIdentifier: id)
             let field = NSSearchField()
             field.placeholderString = "搜索历史"
+            field.stringValue = model.query
             field.setAccessibilityLabel("搜索历史")
             field.delegate = self
             field.target = self
@@ -163,6 +231,8 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate, NSToo
             return iconItem(id, "快捷面板", symbol: "rectangle.bottomthird.inset.filled", action: #selector(showPicker))
         case settingsID:
             return iconItem(id, "设置", symbol: "gearshape", action: #selector(showSettings))
+        case returnID:
+            return iconItem(id, "返回历史", symbol: "chevron.left", action: #selector(showHistoryPage))
         default:
             return nil
         }
@@ -187,7 +257,7 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate, NSToo
     }
 
     private func updateDetailActions() {
-        guard let toolbar = window?.toolbar else { return }
+        guard page == .history, let toolbar = window?.toolbar else { return }
         guard let selected = model.selected else {
             for index in toolbar.items.indices.reversed()
             where [copyID, openLinkID].contains(toolbar.items[index].itemIdentifier) {
@@ -226,7 +296,7 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate, NSToo
     }
 
     private func fitSidebar(to width: CGFloat) {
-        guard let sidebar = split.splitViewItems.first else { return }
+        guard page == .history, let sidebar = split.splitViewItems.first else { return }
         if width < split.minimumThicknessForInlineSidebars, !sidebar.isCollapsed {
             sidebarCollapsedForWidth = true
             sidebar.isCollapsed = true
@@ -253,13 +323,13 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate, NSToo
     }
 
     func controlTextDidEndEditing(_ notification: Notification) {
-        guard let field = notification.object as? NSSearchField, field.stringValue.isEmpty else { return }
+        guard page == .history, let field = notification.object as? NSSearchField, field.stringValue.isEmpty else { return }
         model.search("")
         DispatchQueue.main.async { [weak self] in self?.collapseSearch() }
     }
 
     private func collapseSearch() {
-        guard let toolbar = window?.toolbar, let field = searchItem?.searchField,
+        guard page == .history, let toolbar = window?.toolbar, let field = searchItem?.searchField,
               field.currentEditor() == nil, field.stringValue.isEmpty,
               let index = toolbar.items.firstIndex(where: { $0.itemIdentifier == searchFieldID }) else { return }
         toolbar.removeItem(at: index)
@@ -268,7 +338,7 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate, NSToo
     }
 
     private func handleKey(_ event: NSEvent) -> NSEvent? {
-        guard let window, event.window === window, window.attachedSheet == nil else { return event }
+        guard page == .history, let window, event.window === window, window.attachedSheet == nil else { return event }
         let modifiers = event.modifierFlags.intersection([.command, .option, .shift, .control])
         if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "f" {
             beginSearch()
@@ -298,5 +368,5 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate, NSToo
     }
 
     @objc private func showPicker() { openQuickPicker() }
-    @objc private func showSettings() { openSettings() }
+    @objc private func showSettings() { showPreferences() }
 }

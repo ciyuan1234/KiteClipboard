@@ -30,36 +30,73 @@ enum AppAppearance: String, CaseIterable, Identifiable {
     }
 }
 
+@MainActor
+final class SettingsNavigation: ObservableObject {
+    enum Section: String, CaseIterable {
+        case general = "通用"
+        case shortcuts = "快捷键"
+        case privacy = "隐私"
+
+        var symbol: String {
+            switch self {
+            case .general: "gearshape"
+            case .shortcuts: "keyboard"
+            case .privacy: "lock"
+            }
+        }
+    }
+
+    @Published var section = Section.general
+}
+
+struct SettingsSidebar: View {
+    @ObservedObject var navigation: SettingsNavigation
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            ForEach(SettingsNavigation.Section.allCases, id: \.self) { section in
+                WindowSidebarRow(title: section.rawValue, symbol: section.symbol, isSelected: navigation.section == section) {
+                    navigation.section = section
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 9)
+        .padding(.top, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("设置分类")
+    }
+}
+
 struct SettingsView: View {
     @ObservedObject var store: ClipboardStore
     @ObservedObject var shortcut: Shortcut
+    @ObservedObject var navigation: SettingsNavigation
     @State private var recording = false
     @State private var keyMonitor: Any?
     @State private var confirmClear = false
 
     @AppStorage(AppAppearance.key) private var appearance: AppAppearance = .system
-    @State private var tab = Tab.general
     @State private var loginStatus = SMAppService.Status.notRegistered
     @State private var loginError: String?
 
-    private enum Tab { case general, shortcuts, privacy }
-
     var body: some View {
-        TabView(selection: $tab) {
-            general
-                .tabItem { Label("通用", systemImage: "gearshape") }
-                .tag(Tab.general)
-            keyBindings
-                .tabItem { Label("快捷键", systemImage: "keyboard") }
-                .tag(Tab.shortcuts)
-            privacy
-                .tabItem { Label("隐私", systemImage: "lock") }
-                .tag(Tab.privacy)
+        Group {
+            switch navigation.section {
+            case .general: general
+            case .shortcuts: keyBindings
+            case .privacy: privacy
+            }
         }
-        .frame(width: 538, height: 360)
+        .scrollContentBackground(.hidden)
+        .frame(maxWidth: 630)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(Color(nsColor: .textBackgroundColor))
+        .tint(clipboardAccent)
         .onAppear(perform: refreshLoginStatus)
         .onChange(of: appearance) { _, value in value.apply() }
-        .onChange(of: tab) { _, _ in stopRecording() }
+        .onChange(of: navigation.section) { _, _ in stopRecording() }
         .onDisappear(perform: stopRecording)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refreshLoginStatus()

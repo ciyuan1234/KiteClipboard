@@ -27,7 +27,6 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var status: NSStatusItem?
     private var panel: NSPanel?
     private var mainWindow: HistoryWindowController?
-    private var settings: NSWindow?
     private var eventMonitor: Any?
     private var subscriptions = Set<AnyCancellable>()
     private var previousApp: NSRunningApplication?
@@ -78,7 +77,8 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        showHistory()
+        store.capturePendingCopy(from: NSWorkspace.shared.frontmostApplication)
+        showMainWindow()
         return true
     }
 
@@ -208,31 +208,26 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     @objc private func showHistory() {
         store.capturePendingCopy(from: NSWorkspace.shared.frontmostApplication)
+        showMainWindow { $0.showHistoryPage() }
+    }
+
+    @objc private func showSettings() {
+        showMainWindow { $0.showPreferences() }
+    }
+
+    private func showMainWindow(_ navigate: (HistoryWindowController) -> Void = { _ in }) {
         hidePicker(restoreFocus: false)
         if mainWindow == nil {
             mainWindow = HistoryWindowController(
                 store: store,
-                openQuickPicker: { [weak self] in self?.togglePicker() },
-                openSettings: { [weak self] in self?.showSettings() }
+                shortcut: shortcut,
+                openQuickPicker: { [weak self] in self?.togglePicker() }
             )
         }
+        guard let mainWindow else { return }
+        navigate(mainWindow)
         NSApp.activate(ignoringOtherApps: true)
-        mainWindow?.showWindow(nil)
-    }
-
-    @objc private func showSettings() {
-        hidePicker(restoreFocus: false)
-        if settings == nil {
-            let controller = NSHostingController(rootView: SettingsView(store: store, shortcut: shortcut))
-            let window = NSWindow(contentViewController: controller)
-            window.title = "KiteClipboard 设置"
-            window.styleMask = [.titled, .closable, .miniaturizable]
-            window.isReleasedWhenClosed = false
-            window.center()
-            settings = window
-        }
-        NSApp.activate(ignoringOtherApps: true)
-        settings?.makeKeyAndOrderFront(nil)
+        mainWindow.showWindow(nil)
     }
 }
 

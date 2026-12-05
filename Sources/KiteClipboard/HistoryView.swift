@@ -82,30 +82,9 @@ struct HistorySidebar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             ForEach(HistoryPresentation.Category.allCases, id: \.self) { category in
-                let selected = model.category == category
-                Button {
+                WindowSidebarRow(title: category.rawValue, symbol: category.symbol, isSelected: model.category == category) {
                     model.selectCategory(category)
-                } label: {
-                    HStack(spacing: 9) {
-                        Image(systemName: category.symbol)
-                            .foregroundStyle(clipboardAccent)
-                            .frame(width: 17)
-                            .accessibilityHidden(true)
-                        Text(category.rawValue)
-                            .fontWeight(selected ? .semibold : .regular)
-                        Spacer(minLength: 0)
-                    }
-                    .font(.system(size: 13))
-                    .padding(.horizontal, 9)
-                    .frame(height: 30)
-                    .contentShape(Rectangle())
-                    .background(
-                        .primary.opacity(selected ? 0.09 : 0),
-                        in: RoundedRectangle(cornerRadius: 7)
-                    )
                 }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selected ? .isSelected : [])
             }
             Spacer(minLength: 0)
         }
@@ -114,6 +93,33 @@ struct HistorySidebar: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("分类")
+    }
+}
+
+struct WindowSidebarRow: View {
+    let title: String
+    let symbol: String
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 9) {
+                Image(systemName: symbol)
+                    .foregroundStyle(clipboardAccent)
+                    .frame(width: 17)
+                    .accessibilityHidden(true)
+                Text(title).fontWeight(isSelected ? .semibold : .regular)
+                Spacer(minLength: 0)
+            }
+            .font(.system(size: 13))
+            .padding(.horizontal, 9)
+            .frame(height: 30)
+            .contentShape(Rectangle())
+            .background(.primary.opacity(isSelected ? 0.09 : 0), in: RoundedRectangle(cornerRadius: 7))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
