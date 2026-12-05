@@ -25,7 +25,7 @@ bundle="$scratch/KiteClipboard.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources" "$output"
 cp "$binary" "$bundle/Contents/MacOS/KiteClipboard"
 cp Resources/Info.plist "$bundle/Contents/Info.plist"
-cp Resources/AppIcon.icns "$bundle/Contents/Resources/AppIcon.icns"
+swift scripts/render-app-icon.swift Resources/AppIcon.png "$bundle/Contents/Resources/AppIcon.icns"
 
 if [[ "$identity" == "-" ]]; then
     codesign --force --sign - "$bundle"

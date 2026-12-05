@@ -2,4 +2,5 @@
 .kite-git/
 .swiftpm/
 dist/
+/Resources/AppIcon.icns
 .DS_Store

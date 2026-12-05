@@ -1,6 +1,10 @@
 # KiteClipboard
 
-KiteClipboard 是一个原生 macOS 剪贴板应用。可以从 Dock 打开历史窗口，也可以用底部快捷面板找回文本、链接和图片，整理多项文本并预览输出。
+KiteClipboard 是一个用 SwiftUI 和 AppKit 构建的本地剪贴板应用，适用于 **macOS 14 或更新版本**。
+
+- **历史窗口**：按日期查看剪贴板历史，筛选文本、链接或图片，选中后预览并复制。
+- **快捷面板**：用 `⌥⌘V` 找回最近复制的内容，将多条文本整理为逐行文本或 Markdown 列表。
+- **本地存储**：自动记录需要在设置中开启，可按应用排除、调整保留上限或清空历史。
 
 ## 使用
 
@@ -13,15 +17,18 @@ KiteClipboard 是一个原生 macOS 剪贴板应用。可以从 Dock 打开历�
 
 从网页复制图像，或将截图直接复制到剪贴板后，可在历史窗口的「图片」分类中预览，再复制回剪贴板。支持 PNG、TIFF 和 JPEG，单张上限 32 MB，历史图片共用 512 MB。Finder 里复制文件保留的是文件引用。
 
-## 构建
+## 从源码构建
 
-运行环境为 macOS 14 或更新版本。构建需要 Xcode 或支持 Swift 5.10 及以上的命令行工具。
+需要安装 Xcode 或支持 Swift 5.10 及以上版本的 Xcode 命令行工具。
 
 ```sh
 swift test
 ./scripts/package.sh
+open dist/KiteClipboard.app
 ```
 
-脚本为构建机器的架构生成 `dist/KiteClipboard.app` 和 DMG。本地构建默认使用临时签名。公开发布时设置 `KITE_SIGN_IDENTITY` 为 Developer ID Application 身份，并设置 `KITE_NOTARY_PROFILE` 为已在钥匙串配置的 `notarytool` 配置，再运行打包脚本。
+脚本为构建机器的架构生成 `dist/KiteClipboard.app` 和 DMG，并在成功校验新 DMG 后清理旧版本的安装包。通过 DMG 安装时，将应用拖入「应用程序」文件夹。
 
-修改原始图标后，可运行 `swift scripts/render-app-icon.swift Resources/AppIcon.png Resources/AppIcon.icns` 重新生成应用图标。
+本地构建默认使用临时签名，供本机测试。公开分发时，可用 `KITE_SIGN_IDENTITY` 指定 Developer ID Application 身份，并用 `KITE_NOTARY_PROFILE` 指定钥匙串中已配置的 `notarytool` 凭据。
+
+打包时从 `Resources/AppIcon.png` 生成应用图标。
