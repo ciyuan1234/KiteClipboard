@@ -28,9 +28,12 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var panel: NSPanel?
     private var mainWindow: HistoryWindowController?
     private var eventMonitor: Any?
+    private var pickerLocalClickMonitor: Any?
+    private var pickerGlobalClickMonitor: Any?
     private var subscriptions = Set<AnyCancellable>()
     private var pasteTarget: PasteTarget?
     private var pickerAnchor: CGRect?
+    private var pickerPointer: CGPoint?
     private var preparingPicker = false
     private var finishedLaunching = false
 
@@ -43,7 +46,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         shortcut.install { [weak self] in self?.togglePicker() }
         eventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, let panel = self.panel, panel.isKeyWindow,
-                  event.window === panel else { return event }
+                  event.window == nil || event.window === panel else { return event }
             if let input = panel.firstResponder as? NSTextInputClient, input.hasMarkedText() { return event }
             let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
             if event.keyCode == UInt16(kVK_Escape), modifiers.isEmpty {
@@ -97,10 +100,6 @@ final class AppController: NSObject, NSApplicationDelegate {
         // Draw the artwork directly so the system does not wrap it in a second plate.
         tile.contentView = view
         tile.display()
-    }
-
-    func applicationDidResignActive(_ notification: Notification) {
-        hidePicker()
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -178,11 +177,15 @@ final class AppController: NSObject, NSApplicationDelegate {
     @objc private func showAbout() { NSApp.orderFrontStandardAboutPanel(nil) }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func screenChanged() {
-        if panel?.isVisible == true { hidePicker() }
+        layoutVisiblePicker()
     }
 
-    @objc private func frontAppChanged() {
-        guard let pasteTarget, NSWorkspace.shared.frontmostApplication?.processIdentifier != pasteTarget.pid else { return }
+    @objc private func frontAppChanged(_ notification: Notification) {
+        guard let pasteTarget,
+              let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              app.processIdentifier != pasteTarget.pid,
+              app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else { return }
         hidePicker()
     }
 
@@ -200,7 +203,8 @@ final class AppController: NSObject, NSApplicationDelegate {
         store.capturePendingCopy(from: app)
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app?.processIdentifier else { return }
         pasteTarget = target
-        pickerAnchor = target?.anchor ?? CGRect(origin: NSEvent.mouseLocation, size: .zero)
+        pickerAnchor = target?.anchor
+        pickerPointer = NSEvent.mouseLocation
         session.query = ""
         session.index = 0
         session.canPaste = target?.canPaste == true
@@ -209,7 +213,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         layout(picker)
         picker.orderFrontRegardless()
         picker.makeKey()
-        session.searchFocus = UUID()
+        monitorClicksOutsidePicker()
     }
 
     private func makePanel() -> NSPanel {
@@ -224,31 +228,47 @@ final class AppController: NSObject, NSApplicationDelegate {
         panel.isReleasedWhenClosed = false
         panel.collectionBehavior = [.moveToActiveSpace, .canJoinAllApplications, .ignoresCycle]
         panel.setAccessibilityLabel("KiteClipboard 剪贴板")
-        let hosting = NSHostingView(rootView: Picker(store: store, session: session)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom))
+        let hosting = NSHostingView(rootView: Picker(store: store, session: session))
         hosting.sizingOptions = []
         panel.contentView = hosting
-        NotificationCenter.default.addObserver(self, selector: #selector(pickerDidResignKey),
-                                               name: NSWindow.didResignKeyNotification, object: panel)
+        NotificationCenter.default.addObserver(self, selector: #selector(focusPickerSearch),
+                                               name: NSWindow.didBecomeKeyNotification, object: panel)
         self.panel = panel
         return panel
     }
 
-    @objc private func pickerDidResignKey() {
-        DispatchQueue.main.async { [weak self] in
-            guard let self, let panel = self.panel, panel.isVisible, !panel.isKeyWindow,
-                  panel.attachedSheet == nil, NSApp.modalWindow == nil else { return }
-            self.hidePicker()
+    @objc private func focusPickerSearch() {
+        session.searchFocus = UUID()
+    }
+
+    private func monitorClicksOutsidePicker() {
+        let buttons: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        pickerLocalClickMonitor = NSEvent.addLocalMonitorForEvents(matching: buttons) { [weak self] event in
+            if let self, let panel = self.panel, event.window !== panel,
+               !panel.frame.contains(NSEvent.mouseLocation) { self.hidePicker() }
+            return event
+        }
+        pickerGlobalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: buttons) { [weak self] _ in
+            self?.hidePicker()
         }
     }
 
     private func layout(_ panel: NSPanel) {
-        guard let anchor = pickerAnchor else { return }
-        let point = CGPoint(x: anchor.midX, y: anchor.midY)
-        guard let visible = (NSScreen.screens.first { $0.frame.contains(point) } ?? NSScreen.main)?.visibleFrame else { return }
+        guard let pointer = pickerPointer else { return }
+        let anchorScreen = pickerAnchor.flatMap { anchor in
+            NSScreen.screens.first { $0.frame.contains(CGPoint(x: anchor.midX, y: anchor.midY)) }
+        }
+        let pointerScreen = NSScreen.screens.first { $0.frame.contains(pointer) }
+        guard let visible = (anchorScreen ?? pointerScreen ?? NSScreen.main)?.visibleFrame else { return }
         let count = min(9, store.filteredHistory(session.query).count)
         let height = PickerSession.chromeHeight + max(66, CGFloat(count) * PickerSession.rowHeight)
-        let frame = PickerPlacement.frame(anchor: anchor, visible: visible, size: CGSize(width: 364, height: height))
+        let size = CGSize(width: 364, height: height)
+        let frame: CGRect
+        if let anchor = pickerAnchor, anchorScreen != nil {
+            frame = PickerPlacement.frame(anchor: anchor, visible: visible, size: size)
+        } else {
+            frame = PickerPlacement.fallbackFrame(pointer: pointer, visible: visible, size: size)
+        }
         let rowsHeight = max(0, frame.height - PickerSession.chromeHeight)
         if session.rowsHeight != rowsHeight { session.rowsHeight = rowsHeight }
         if panel.frame != frame { panel.setFrame(frame, display: true) }
@@ -272,8 +292,13 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     private func hidePicker() {
+        if let pickerLocalClickMonitor { NSEvent.removeMonitor(pickerLocalClickMonitor) }
+        if let pickerGlobalClickMonitor { NSEvent.removeMonitor(pickerGlobalClickMonitor) }
+        pickerLocalClickMonitor = nil
+        pickerGlobalClickMonitor = nil
         pasteTarget = nil
         pickerAnchor = nil
+        pickerPointer = nil
         guard let panel, panel.isVisible else { return }
         panel.orderOut(nil)
     }
@@ -312,6 +337,7 @@ final class Shortcut: ObservableObject {
     private var hotKey: EventHotKeyRef?
     private var handler: EventHandlerRef?
     private var callback: (() -> Void)?
+    private var hotKeyPressed = false
     private static let defaultKey = UInt32(kVK_ANSI_V)
     private static let defaultModifiers = UInt32(optionKey | cmdKey)
 
@@ -325,13 +351,24 @@ final class Shortcut: ObservableObject {
 
     func install(callback: @escaping () -> Void) {
         self.callback = callback
-        var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        let status = InstallEventHandler(GetApplicationEventTarget(), { _, _, context in
-            guard let context else { return OSStatus(eventNotHandledErr) }
+        let types = [
+            EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
+            EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))
+        ]
+        let status = InstallEventHandler(GetApplicationEventTarget(), { _, event, context in
+            guard let event, let context else { return OSStatus(eventNotHandledErr) }
             let shortcut = Unmanaged<Shortcut>.fromOpaque(context).takeUnretainedValue()
-            MainActor.assumeIsolated { shortcut.callback?() }
+            let isRelease = GetEventKind(event) == UInt32(kEventHotKeyReleased)
+            MainActor.assumeIsolated {
+                if isRelease {
+                    shortcut.hotKeyPressed = false
+                } else if !shortcut.hotKeyPressed {
+                    shortcut.hotKeyPressed = true
+                    shortcut.callback?()
+                }
+            }
             return noErr
-        }, 1, &type, Unmanaged.passUnretained(self).toOpaque(), &handler)
+        }, types.count, types, Unmanaged.passUnretained(self).toOpaque(), &handler)
         if status != noErr || !register(key, modifiers) { error = "快捷键不可用，请重新设置。" }
     }
 
@@ -375,6 +412,7 @@ final class Shortcut: ObservableObject {
     }
 
     private func register(_ key: UInt32, _ modifiers: UInt32) -> Bool {
+        hotKeyPressed = false
         let id = EventHotKeyID(signature: 0x4B697465, id: 1)
         return RegisterEventHotKey(key, modifiers, id, GetApplicationEventTarget(), 0, &hotKey) == noErr
     }

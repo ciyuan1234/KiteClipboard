@@ -3,6 +3,15 @@ import XCTest
 @testable import KiteClipboard
 
 final class PickerPlacementTests: XCTestCase {
+    func testPointerFallbackAvoidsDockButKeepsAnInteriorPointer() {
+        let visible = CGRect(x: 0, y: 40, width: 800, height: 600)
+        let size = CGSize(width: 360, height: 380)
+        let interior = PickerPlacement.fallbackFrame(pointer: CGPoint(x: 100, y: 220), visible: visible, size: size)
+        XCTAssertEqual(interior.minX, 100)
+        let dock = PickerPlacement.fallbackFrame(pointer: CGPoint(x: 100, y: 19), visible: visible, size: size)
+        XCTAssertEqual(dock.midX, visible.midX)
+        XCTAssertEqual(dock.midY, visible.midY)
+    }
     func testDefaultsToBelowTheCaretAndKeepsTheLeftEdgeAligned() {
         let visible = CGRect(x: 0, y: 30, width: 900, height: 650)
         let caret = CGRect(x: 120, y: 460, width: 0, height: 20)

@@ -109,6 +109,16 @@ struct PasteTarget {
 }
 
 enum PickerPlacement {
+    static func fallbackFrame(pointer: CGPoint, visible: CGRect, size: CGSize) -> CGRect {
+        let workingArea = visible.insetBy(dx: 12, dy: 36)
+        if workingArea.contains(pointer) {
+            return frame(anchor: CGRect(origin: pointer, size: .zero), visible: visible, size: size)
+        }
+        let width = min(size.width, max(0, visible.width - 16))
+        let height = min(size.height, max(0, visible.height - 16))
+        return CGRect(x: visible.midX - width / 2, y: visible.midY - height / 2, width: width, height: height)
+    }
+
     static func frame(anchor: CGRect, visible: CGRect, size: CGSize) -> CGRect {
         let margin: CGFloat = 8
         let area = visible.insetBy(dx: margin, dy: margin)

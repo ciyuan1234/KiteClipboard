@@ -234,7 +234,7 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate, NSToo
         case organizeID:
             return iconItem(id, "整理", symbol: "square.stack", action: #selector(toggleOrganizer))
         case quickID:
-            return iconItem(id, "快捷面板", symbol: "rectangle.bottomthird.inset.filled", action: #selector(showPicker))
+            return iconItem(id, "快捷面板", symbol: "list.bullet.rectangle", action: #selector(showPicker))
         case settingsID:
             return iconItem(id, "设置", symbol: "gearshape", action: #selector(showSettings))
         case returnID:
