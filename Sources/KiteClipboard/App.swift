@@ -30,6 +30,8 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var eventMonitor: Any?
     private var subscriptions = Set<AnyCancellable>()
     private var targetScreen: NSScreen?
+    private var preparingPicker = false
+    private var finishedLaunching = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppAppearance.saved.apply()
@@ -55,7 +57,8 @@ final class AppController: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(screenChanged),
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
         store.start()
-        showHistory()
+        finishedLaunching = true
+        showInitialWindowIfActive()
     }
 
     private func configureDockIcon() {
@@ -75,10 +78,21 @@ final class AppController: NSObject, NSApplicationDelegate {
         hidePicker()
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        showInitialWindowIfActive()
+    }
+
+    private func showInitialWindowIfActive() {
+        guard finishedLaunching, NSApp.isActive, mainWindow == nil, !preparingPicker,
+              panel?.isVisible != true else { return }
+        showMainWindow(activate: false)
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard !preparingPicker, panel?.isVisible != true else { return false }
         store.capturePendingCopy(from: NSWorkspace.shared.frontmostApplication)
-        showMainWindow()
-        return true
+        showMainWindow(activate: false)
+        return false
     }
 
     private func configureMenu() {
@@ -150,6 +164,9 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     @objc private func showPicker() {
+        guard !preparingPicker else { return }
+        preparingPicker = true
+        defer { preparingPicker = false }
         store.capturePendingCopy(from: NSWorkspace.shared.frontmostApplication)
         targetScreen = screenAtPointer()
         let picker = panel ?? makePanel()
@@ -165,8 +182,8 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     private func makePanel() -> NSPanel {
-        let panel = PickerPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView],
-                                backing: .buffered, defer: true)
+        let panel = PickerPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                                backing: .buffered, defer: false)
         panel.isFloatingPanel = true
         panel.hidesOnDeactivate = false
         panel.level = .floating
@@ -174,7 +191,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         panel.backgroundColor = .clear
         panel.hasShadow = true
         panel.isReleasedWhenClosed = false
-        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .ignoresCycle]
+        panel.collectionBehavior = [.moveToActiveSpace, .canJoinAllApplications, .ignoresCycle]
         panel.setAccessibilityLabel("KiteClipboard 剪贴板")
         let hosting = NSHostingView(rootView: Picker(store: store, session: session)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom))
@@ -220,7 +237,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         showMainWindow { $0.showPreferences() }
     }
 
-    private func showMainWindow(_ navigate: (HistoryWindowController) -> Void = { _ in }) {
+    private func showMainWindow(activate: Bool = true, _ navigate: (HistoryWindowController) -> Void = { _ in }) {
         hidePicker()
         if mainWindow == nil {
             mainWindow = HistoryWindowController(
@@ -231,7 +248,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
         guard let mainWindow else { return }
         navigate(mainWindow)
-        NSApp.activate(ignoringOtherApps: true)
+        if activate && !NSApp.isActive { NSApp.activate() }
         mainWindow.showWindow(nil)
     }
 }
