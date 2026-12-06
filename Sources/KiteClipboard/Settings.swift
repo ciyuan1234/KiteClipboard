@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import ServiceManagement
 import SwiftUI
 import UniformTypeIdentifiers
@@ -80,6 +81,7 @@ struct SettingsView: View {
     @AppStorage(AppAppearance.key) private var appearance: AppAppearance = .system
     @State private var loginStatus = SMAppService.Status.notRegistered
     @State private var loginError: String?
+    @State private var pasteAccess = false
 
     var body: some View {
         Group {
@@ -94,12 +96,13 @@ struct SettingsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color(nsColor: .textBackgroundColor))
         .tint(clipboardAccent)
-        .onAppear(perform: refreshLoginStatus)
+        .onAppear { refreshLoginStatus(); refreshPasteAccess() }
         .onChange(of: appearance) { _, value in value.apply() }
         .onChange(of: navigation.section) { _, _ in stopRecording() }
         .onDisappear(perform: stopRecording)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refreshLoginStatus()
+            refreshPasteAccess()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
             stopRecording()
@@ -172,6 +175,14 @@ struct SettingsView: View {
 
     private var privacy: some View {
         Form {
+            Section("光标定位与直接粘贴") {
+                LabeledContent("辅助功能", value: pasteAccess ? "已授权" : "未授权")
+                if !pasteAccess {
+                    Button("允许定位与直接粘贴…", action: requestPasteAccess)
+                    Text("没有授权时，快捷菜单会在鼠标旁打开，选中内容后按 ⌘V 粘贴。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             Section("剪贴板") {
                 Toggle("自动记录文本、链接和图片", isOn: Binding(
                     get: { !store.isPaused },
@@ -205,6 +216,19 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    private func refreshPasteAccess() {
+        pasteAccess = AXIsProcessTrusted() && CGPreflightPostEventAccess()
+    }
+
+    private func requestPasteAccess() {
+        if !AXIsProcessTrusted() {
+            _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+        } else if !CGPreflightPostEventAccess() {
+            _ = CGRequestPostEventAccess()
+        }
+        refreshPasteAccess()
     }
 
     private func refreshLoginStatus() {

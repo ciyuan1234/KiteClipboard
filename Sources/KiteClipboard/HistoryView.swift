@@ -31,9 +31,12 @@ final class HistoryPresentation: ObservableObject {
     @Published private(set) var category = Category.all
     @Published private(set) var query = ""
     @Published var selection: Clip.ID?
+    @Published var isOrganizing = false
+    @Published var confirmRegenerate = false
     @Published private(set) var copiedID: Clip.ID?
     let store: ClipboardStore
     private var copyFeedback: Task<Void, Never>?
+    private var pendingCompositionChange: ((inout Composition) -> Void)?
 
     init(store: ClipboardStore) {
         self.store = store
@@ -59,6 +62,27 @@ final class HistoryPresentation: ObservableObject {
 
     func reconcileSelection() {
         if selection != nil && selected == nil { selection = clips.first?.id }
+    }
+
+    func toggleComposition(_ clip: Clip) {
+        changeComposition { $0.toggle(clip) }
+    }
+
+    func changeComposition(_ change: @escaping (inout Composition) -> Void) {
+        if store.composition.editedText != nil {
+            pendingCompositionChange = change
+            confirmRegenerate = true
+        } else {
+            change(&store.composition)
+        }
+    }
+
+    func finishCompositionChange(confirmed: Bool) {
+        let change = pendingCompositionChange
+        pendingCompositionChange = nil
+        guard confirmed else { return }
+        store.composition.editedText = nil
+        change?(&store.composition)
     }
 
     @discardableResult
@@ -170,7 +194,8 @@ struct HistoryList: View {
     }
 
     private func row(_ clip: Clip) -> some View {
-        HStack(spacing: 8) {
+        let canOrganize = model.isOrganizing && clip.image == nil
+        return HStack(spacing: 8) {
             Group {
                 if let thumbnail = store.previewImage(clip, maxPixels: 72) {
                     Image(nsImage: thumbnail).resizable().scaledToFit()
@@ -196,7 +221,20 @@ struct HistoryList: View {
             }
         }
         .padding(.vertical, 3)
-        .accessibilityElement(children: .combine)
+        .padding(.trailing, canOrganize ? 31 : 0)
+        .overlay(alignment: .trailing) {
+            if canOrganize {
+                let checked = store.composition.items.contains { $0.id == clip.id }
+                Button { model.toggleComposition(clip) } label: {
+                    Image(systemName: checked ? "checkmark.square.fill" : "square")
+                        .foregroundStyle(checked ? clipboardAccent : Color.secondary)
+                        .frame(width: 29, height: 29)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(checked ? "移出整理" : "加入整理")
+            }
+        }
     }
 
     private var captureMessage: String? {
@@ -248,7 +286,9 @@ struct HistoryDetail: View {
 
     var body: some View {
         Group {
-            if let clip = model.selected {
+            if model.isOrganizing {
+                HistoryOrganizer(model: model, store: store)
+            } else if let clip = model.selected {
                 preview(clip)
             } else {
                 Text("未选择项目")
@@ -260,6 +300,12 @@ struct HistoryDetail: View {
         .background(Color(nsColor: .textBackgroundColor))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("详情")
+        .alert("重新生成输出？", isPresented: $model.confirmRegenerate) {
+            Button("取消", role: .cancel) { model.finishCompositionChange(confirmed: false) }
+            Button("重新生成") { model.finishCompositionChange(confirmed: true) }
+        } message: {
+            Text("重新生成会覆盖你对输出的手动编辑。")
+        }
     }
 
     private func preview(_ clip: Clip) -> some View {

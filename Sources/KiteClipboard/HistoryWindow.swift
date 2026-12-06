@@ -25,6 +25,7 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate, NSToo
     private let listDividerID = NSToolbarItem.Identifier("HistoryListDivider")
     private let openLinkID = NSToolbarItem.Identifier("HistoryOpenLink")
     private let copyID = NSToolbarItem.Identifier("HistoryCopy")
+    private let organizeID = NSToolbarItem.Identifier("HistoryOrganize")
     private let quickID = NSToolbarItem.Identifier("HistoryQuickPicker")
     private let settingsID = NSToolbarItem.Identifier("HistorySettings")
     private let returnID = NSToolbarItem.Identifier("SettingsReturnToHistory")
@@ -52,6 +53,9 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate, NSToo
             self?.updateDetailActions()
         }.store(in: &subscriptions)
         model.$copiedID.receive(on: DispatchQueue.main).sink { [weak self] _ in
+            self?.updateDetailActions()
+        }.store(in: &subscriptions)
+        model.$isOrganizing.receive(on: DispatchQueue.main).sink { [weak self] _ in
             self?.updateDetailActions()
         }.store(in: &subscriptions)
         store.$history.receive(on: DispatchQueue.main).sink { [weak self] _ in
@@ -175,7 +179,7 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate, NSToo
             return [.toggleSidebar, .sidebarTrackingSeparator, returnID, settingsTitleID, .flexibleSpace, quickID]
         }
         return [.toggleSidebar, .sidebarTrackingSeparator, categoryID, .flexibleSpace,
-                model.query.isEmpty ? searchID : searchFieldID, listDividerID, copyID, .flexibleSpace, quickID, settingsID]
+                model.query.isEmpty ? searchID : searchFieldID, listDividerID, copyID, organizeID, .flexibleSpace, quickID, settingsID]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -227,6 +231,8 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate, NSToo
             return item
         case openLinkID:
             return iconItem(id, "打开链接", symbol: "arrow.up.right.square", action: #selector(openLink))
+        case organizeID:
+            return iconItem(id, "整理", symbol: "square.stack", action: #selector(toggleOrganizer))
         case quickID:
             return iconItem(id, "快捷面板", symbol: "rectangle.bottomthird.inset.filled", action: #selector(showPicker))
         case settingsID:
@@ -258,7 +264,14 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate, NSToo
 
     private func updateDetailActions() {
         guard page == .history, let toolbar = window?.toolbar else { return }
-        guard let selected = model.selected else {
+        if let organize = toolbar.items.first(where: { $0.itemIdentifier == organizeID }) {
+            let title = model.isOrganizing ? "退出整理" : "整理"
+            organize.label = title
+            organize.toolTip = title
+            organize.image = NSImage(systemSymbolName: model.isOrganizing ? "checkmark" : "square.stack",
+                                     accessibilityDescription: title)
+        }
+        guard !model.isOrganizing, let selected = model.selected else {
             for index in toolbar.items.indices.reversed()
             where [copyID, openLinkID].contains(toolbar.items[index].itemIdentifier) {
                 toolbar.removeItem(at: index)
@@ -344,7 +357,7 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate, NSToo
             beginSearch()
             return nil
         }
-        if modifiers == .command, event.charactersIgnoringModifiers == "\r", model.selected != nil {
+        if modifiers == .command, event.charactersIgnoringModifiers == "\r", !model.isOrganizing, model.selected != nil {
             copySelection()
             return nil
         }
@@ -366,6 +379,8 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate, NSToo
     @objc private func openLink() {
         if let selectedLink { NSWorkspace.shared.open(selectedLink) }
     }
+
+    @objc private func toggleOrganizer() { model.isOrganizing.toggle() }
 
     @objc private func showPicker() { openQuickPicker() }
     @objc private func showSettings() { showPreferences() }

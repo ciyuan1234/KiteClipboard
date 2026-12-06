@@ -29,7 +29,8 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var mainWindow: HistoryWindowController?
     private var eventMonitor: Any?
     private var subscriptions = Set<AnyCancellable>()
-    private var targetScreen: NSScreen?
+    private var pasteTarget: PasteTarget?
+    private var pickerAnchor: CGRect?
     private var preparingPicker = false
     private var finishedLaunching = false
 
@@ -38,24 +39,48 @@ final class AppController: NSObject, NSApplicationDelegate {
         configureDockIcon()
         configureMenu()
         configureMainMenu()
-        session.dismiss = { [weak self] in self?.hidePicker() }
+        session.choose = { [weak self] clip in self?.choose(clip) }
         shortcut.install { [weak self] in self?.togglePicker() }
         eventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, event.keyCode == UInt16(kVK_Escape),
-                  let panel = self.panel, panel.isKeyWindow, panel.attachedSheet == nil,
-                  NSApp.modalWindow == nil else { return event }
+            guard let self, let panel = self.panel, panel.isKeyWindow,
+                  event.window === panel else { return event }
             if let input = panel.firstResponder as? NSTextInputClient, input.hasMarkedText() { return event }
-            self.hidePicker()
-            return nil
-        }
-        store.$composition.map { $0.items.isEmpty }.removeDuplicates().sink { [weak self] _ in
-            DispatchQueue.main.async {
-                guard let self, let panel = self.panel, panel.isVisible else { return }
-                self.layout(panel)
+            let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
+            if event.keyCode == UInt16(kVK_Escape), modifiers.isEmpty {
+                self.hidePicker()
+                return nil
             }
+            if modifiers.isEmpty {
+                let results = self.store.filteredHistory(self.session.query)
+                guard !results.isEmpty else { return event }
+                let index = min(self.session.index, results.count - 1)
+                switch Int(event.keyCode) {
+                case kVK_UpArrow: self.session.index = max(0, index - 1); return nil
+                case kVK_DownArrow: self.session.index = min(results.count - 1, index + 1); return nil
+                case kVK_Return, kVK_ANSI_KeypadEnter:
+                    if !event.isARepeat { self.choose(results[index]) }
+                    return nil
+                default: break
+                }
+            }
+            if modifiers == .command, let key = event.charactersIgnoringModifiers,
+               key.count == 1, let number = Int(key), (1...9).contains(number) {
+                let results = self.store.filteredHistory(self.session.query)
+                if !event.isARepeat, results.indices.contains(number - 1) { self.choose(results[number - 1]) }
+                return nil
+            }
+            return event
+        }
+        session.$query.removeDuplicates().receive(on: DispatchQueue.main).sink { [weak self] _ in
+            self?.layoutVisiblePicker()
+        }.store(in: &subscriptions)
+        store.$history.receive(on: DispatchQueue.main).sink { [weak self] _ in
+            self?.layoutVisiblePicker()
         }.store(in: &subscriptions)
         NotificationCenter.default.addObserver(self, selector: #selector(screenChanged),
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(frontAppChanged),
+                                                          name: NSWorkspace.didActivateApplicationNotification, object: nil)
         store.start()
         finishedLaunching = true
         showInitialWindowIfActive()
@@ -153,9 +178,12 @@ final class AppController: NSObject, NSApplicationDelegate {
     @objc private func showAbout() { NSApp.orderFrontStandardAboutPanel(nil) }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func screenChanged() {
-        guard let panel, panel.isVisible else { return }
-        targetScreen = screenAtPointer()
-        layout(panel)
+        if panel?.isVisible == true { hidePicker() }
+    }
+
+    @objc private func frontAppChanged() {
+        guard let pasteTarget, NSWorkspace.shared.frontmostApplication?.processIdentifier != pasteTarget.pid else { return }
+        hidePicker()
     }
 
     private func togglePicker() {
@@ -164,21 +192,24 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     @objc private func showPicker() {
-        guard !preparingPicker else { return }
+        guard !preparingPicker, panel?.isVisible != true else { return }
         preparingPicker = true
         defer { preparingPicker = false }
-        store.capturePendingCopy(from: NSWorkspace.shared.frontmostApplication)
-        targetScreen = screenAtPointer()
+        let app = NSWorkspace.shared.frontmostApplication
+        let target = app.map(PasteTarget.capture(for:))
+        store.capturePendingCopy(from: app)
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app?.processIdentifier else { return }
+        pasteTarget = target
+        pickerAnchor = target?.anchor ?? CGRect(origin: NSEvent.mouseLocation, size: .zero)
+        session.query = ""
+        session.index = 0
+        session.canPaste = target?.canPaste == true
+        session.copyFailed = false
         let picker = panel ?? makePanel()
-        if !picker.isVisible { session.query = "" }
         layout(picker)
         picker.orderFrontRegardless()
         picker.makeKey()
         session.searchFocus = UUID()
-    }
-
-    private func screenAtPointer() -> NSScreen? {
-        NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
     }
 
     private func makePanel() -> NSPanel {
@@ -212,18 +243,37 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     private func layout(_ panel: NSPanel) {
-        guard let frame = (targetScreen ?? screenAtPointer())?.visibleFrame else { return }
-        let visibleCards = min(store.history.count, 4)
-        let contentWidth = max(480, CGFloat(visibleCards) * 196 + 22)
-        let width = max(100, min(contentWidth, frame.width - 24))
-        if session.width != width { session.width = width }
-        let extra = store.composition.items.isEmpty ? 0 : PickerSession.organizerHeight + 1
-        let height = min(frame.height - 20, PickerSession.stripHeight + extra + 6)
-        panel.setFrame(NSRect(x: frame.midX - (width + 6) / 2, y: frame.minY + 10,
-                              width: width + 6, height: height), display: true)
+        guard let anchor = pickerAnchor else { return }
+        let point = CGPoint(x: anchor.midX, y: anchor.midY)
+        guard let visible = (NSScreen.screens.first { $0.frame.contains(point) } ?? NSScreen.main)?.visibleFrame else { return }
+        let count = min(9, store.filteredHistory(session.query).count)
+        let height = PickerSession.chromeHeight + max(66, CGFloat(count) * PickerSession.rowHeight)
+        let frame = PickerPlacement.frame(anchor: anchor, visible: visible, size: CGSize(width: 364, height: height))
+        let rowsHeight = max(0, frame.height - PickerSession.chromeHeight)
+        if session.rowsHeight != rowsHeight { session.rowsHeight = rowsHeight }
+        if panel.frame != frame { panel.setFrame(frame, display: true) }
+    }
+
+    private func layoutVisiblePicker() {
+        if let panel, panel.isVisible { layout(panel) }
+    }
+
+    private func choose(_ clip: Clip) {
+        guard panel?.isVisible == true else { return }
+        guard store.copy(clip) else { session.copyFailed = true; return }
+        let change = store.lastWrittenChangeCount
+        let target = pasteTarget
+        hidePicker()
+        guard let target, target.canPaste else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.panel?.isVisible != true else { return }
+            _ = target.pasteIfCurrent(clipboardChange: change) { self.store.pasteboardChangeCount }
+        }
     }
 
     private func hidePicker() {
+        pasteTarget = nil
+        pickerAnchor = nil
         guard let panel, panel.isVisible else { return }
         panel.orderOut(nil)
     }

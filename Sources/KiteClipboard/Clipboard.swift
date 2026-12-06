@@ -231,6 +231,9 @@ final class ClipboardStore: ObservableObject {
         return written
     }
 
+    var pasteboardChangeCount: Int { board.changeCount }
+    var lastWrittenChangeCount: Int { seenChange }
+
     func previewImage(_ clip: Clip, maxPixels: Int) -> NSImage? {
         guard clip.image != nil else { return nil }
         let key = "\(clip.id)-\(maxPixels)" as NSString

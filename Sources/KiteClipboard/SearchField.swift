@@ -4,8 +4,6 @@ import SwiftUI
 struct SearchField: NSViewRepresentable {
     @Binding var text: String
     let focusRequest: UUID
-    let browse: () -> Void
-    let openFirst: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -48,18 +46,5 @@ struct SearchField: NSViewRepresentable {
             parent.text = field.stringValue
         }
 
-        func control(_ control: NSControl, textView: NSTextView,
-                     doCommandBy commandSelector: Selector) -> Bool {
-            guard !textView.hasMarkedText() else { return false }
-            switch commandSelector {
-            case #selector(NSResponder.moveDown(_:)):
-                parent.browse()
-            case #selector(NSResponder.insertNewline(_:)):
-                parent.openFirst()
-            default:
-                return false
-            }
-            return true
-        }
     }
 }
