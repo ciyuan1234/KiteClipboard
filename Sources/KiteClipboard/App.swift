@@ -369,7 +369,11 @@ final class Shortcut: ObservableObject {
             }
             return noErr
         }, types.count, types, Unmanaged.passUnretained(self).toOpaque(), &handler)
-        if status != noErr || !register(key, modifiers) { error = "快捷键不可用，请重新设置。" }
+        if status != noErr {
+            error = "无法启动快捷键监听。"
+        } else {
+            error = registrationError(register(key, modifiers))
+        }
     }
 
     func set(from event: NSEvent) {
@@ -397,9 +401,10 @@ final class Shortcut: ObservableObject {
     private func update(_ key: UInt32, _ modifiers: UInt32, _ title: String) {
         if let hotKey { UnregisterEventHotKey(hotKey) }
         hotKey = nil
-        guard handler != nil, register(key, modifiers) else {
+        guard handler != nil else { return }
+        if let failure = registrationError(register(key, modifiers)) {
             _ = register(self.key, self.modifiers)
-            error = "这个快捷键不可用，请试试其他组合键。"
+            error = failure
             return
         }
         self.key = key
@@ -411,10 +416,16 @@ final class Shortcut: ObservableObject {
         UserDefaults.standard.set(title, forKey: "hotKeyTitle")
     }
 
-    private func register(_ key: UInt32, _ modifiers: UInt32) -> Bool {
+    private func register(_ key: UInt32, _ modifiers: UInt32) -> OSStatus {
         hotKeyPressed = false
         let id = EventHotKeyID(signature: 0x4B697465, id: 1)
-        return RegisterEventHotKey(key, modifiers, id, GetApplicationEventTarget(), 0, &hotKey) == noErr
+        return RegisterEventHotKey(key, modifiers, id, GetApplicationEventTarget(), UInt32(kEventHotKeyExclusive), &hotKey)
+    }
+
+    private func registrationError(_ status: OSStatus) -> String? {
+        if status == noErr { return nil }
+        if status == OSStatus(eventHotKeyExistsErr) { return "这个快捷键已被其他应用占用。请退出占用它的应用或更换组合键。" }
+        return "这个快捷键不可用，请试试其他组合键。"
     }
 
     private let modifierKeyCodes: Set<UInt16> = [54, 55, 56, 57, 58, 59, 60, 61, 62, 63]
